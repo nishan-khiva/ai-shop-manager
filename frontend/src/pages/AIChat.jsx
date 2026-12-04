@@ -4,11 +4,12 @@ import {
   Bot,
   Send,
   User,
-  Sparkles,
   Plus,
   Trash2,
   Copy,
   Check,
+  Mic,
+  MicOff,
   Package,
   ShoppingCart,
   TrendingUp,
@@ -16,6 +17,8 @@ import {
   Loader2,
   AlertCircle,
   MessageSquare,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 
 import { sendAIMessage } from "../services/api";
@@ -74,9 +77,14 @@ const AIChat = () => {
   const [loading, setLoading] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
   const [pendingAction, setPendingAction] = useState(null);
+  const [listening, setListening] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
+  const [voiceLanguage, setVoiceLanguage] = useState("hi-IN");
+  const [speakReplies, setSpeakReplies] = useState(true);
 
   const bottomRef = useRef(null);
   const inputRef = useRef(null);
+  const recognitionRef = useRef(null);
 
   // Auto scroll when messages update
   useEffect(() => {
@@ -84,6 +92,73 @@ const AIChat = () => {
       behavior: "smooth",
     });
   }, [messages, loading]);
+
+  useEffect(() => () => {
+    recognitionRef.current?.stop();
+    window.speechSynthesis?.cancel();
+  }, []);
+
+  const speakMessage = (content) => {
+    if (!("speechSynthesis" in window)) {
+      setVoiceError("Speech playback is not supported in this browser.");
+      return;
+    }
+
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(content);
+    utterance.lang = voiceLanguage;
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const handleVoiceInput = () => {
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      setVoiceError("Voice input is not supported. Please use Chrome or type your message.");
+      return;
+    }
+
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+
+    setVoiceError("");
+    const recognition = new SpeechRecognition();
+    recognition.lang = voiceLanguage;
+    recognition.continuous = false;
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognition.onresult = (event) => {
+      const transcript = event.results[0]?.[0]?.transcript?.trim();
+      if (transcript) {
+        setInput(transcript);
+        handleSend(transcript);
+      }
+    };
+    recognition.onerror = (event) => {
+      if (event.error !== "aborted") {
+        setVoiceError(
+          event.error === "not-allowed"
+            ? "Microphone permission denied. Allow microphone access and try again."
+            : "Could not recognize speech. Please try again or type your message.",
+        );
+      }
+    };
+    recognition.onend = () => setListening(false);
+    recognitionRef.current = recognition;
+
+    try {
+      recognition.start();
+      setListening(true);
+    } catch (error) {
+      console.error("Voice input error:", error);
+      setVoiceError("Could not start the microphone. Please try again.");
+      setListening(false);
+    }
+  };
 
   // Send message to backend
   const handleSend = async (text = input) => {
@@ -127,6 +202,9 @@ const AIChat = () => {
       };
 
       setMessages((prev) => [...prev, aiMessage]);
+      if (speakReplies) {
+        speakMessage(aiMessage.content);
+      }
     } catch (error) {
       console.error("AI Chat Error:", error);
 
@@ -333,17 +411,28 @@ const AIChat = () => {
                 </span>
 
                 {message.role === "assistant" && (
-                  <button
-                    onClick={() => handleCopy(message)}
-                    className="text-gray-400 transition hover:text-blue-600"
-                    title="Copy response"
-                  >
-                    {copiedId === message.id ? (
-                      <Check size={14} />
-                    ) : (
-                      <Copy size={14} />
-                    )}
-                  </button>
+                    <>
+                      <button
+                        onClick={() => speakMessage(message.content)}
+                        className="text-gray-400 transition hover:text-blue-600"
+                        title="Speak response"
+                        aria-label="Speak response"
+                      >
+                        <Volume2 size={14} />
+                      </button>
+                      <button
+                        onClick={() => handleCopy(message)}
+                        className="text-gray-400 transition hover:text-blue-600"
+                        title="Copy response"
+                        aria-label="Copy response"
+                      >
+                        {copiedId === message.id ? (
+                          <Check size={14} />
+                        ) : (
+                          <Copy size={14} />
+                        )}
+                      </button>
+                    </>
                 )}
               </div>
             </div>
@@ -403,6 +492,21 @@ const AIChat = () => {
           />
 
           <button
+            type="button"
+            onClick={handleVoiceInput}
+            disabled={loading}
+            title={listening ? "Stop listening" : "Speak to your assistant"}
+            aria-label={listening ? "Stop listening" : "Speak to your assistant"}
+            className={`mb-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition disabled:cursor-not-allowed disabled:opacity-50 ${
+              listening
+                ? "animate-pulse bg-red-100 text-red-600"
+                : "bg-white text-gray-500 hover:bg-blue-50 hover:text-blue-600"
+            }`}
+          >
+            {listening ? <MicOff size={19} /> : <Mic size={19} />}
+          </button>
+
+          <button
             type="submit"
             disabled={!input.trim() || loading}
             className="mb-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white shadow-md transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300"
@@ -418,13 +522,37 @@ const AIChat = () => {
         <div className="mt-3 flex items-center justify-between gap-2">
           <p className="text-[11px] text-gray-400">
             <MessageSquare size={12} className="mr-1 inline" />
-            Enter to send · Shift + Enter for new line
+            {listening ? "Listening... Speak your shop request" : "Type or tap the mic to speak"}
           </p>
 
-          <p className="text-[11px] text-gray-400">
-            Powered by Ollama AI
-          </p>
+          <div className="flex items-center gap-2">
+            <select
+              value={voiceLanguage}
+              onChange={(event) => setVoiceLanguage(event.target.value)}
+              aria-label="Voice language"
+              className="rounded-lg border border-gray-200 bg-white px-2 py-1 text-[11px] text-gray-500"
+            >
+              <option value="hi-IN">हिन्दी / Hinglish</option>
+              <option value="en-IN">English</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => setSpeakReplies((enabled) => !enabled)}
+              aria-label={speakReplies ? "Turn off spoken replies" : "Turn on spoken replies"}
+              title={speakReplies ? "Spoken replies on" : "Spoken replies off"}
+              className={`rounded-lg p-1 transition ${
+                speakReplies ? "text-blue-600" : "text-gray-400"
+              }`}
+            >
+              {speakReplies ? <Volume2 size={16} /> : <VolumeX size={16} />}
+            </button>
+          </div>
         </div>
+        {voiceError && (
+          <p role="status" className="mt-2 text-xs text-red-600">
+            {voiceError}
+          </p>
+        )}
       </div>
     </div>
   );

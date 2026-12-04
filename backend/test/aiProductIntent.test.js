@@ -41,7 +41,7 @@ const mockAI = (intentData) => {
     return () => prompt;
 };
 
-test("asks for missing price, then creates the product from the follow-up", async () => {
+test("asks only for a missing price and defaults the category", async () => {
     let productLookupCount = 0;
     let createdProduct;
     Product.findOne = async () => {
@@ -72,7 +72,7 @@ test("asks for missing price, then creates the product from the follow-up", asyn
     assert.equal(firstResponse.body.executed, false);
     assert.equal(firstResponse.body.intent, "CREATE_PRODUCT");
     assert.match(firstResponse.body.reply, /selling price/i);
-    assert.match(firstResponse.body.reply, /category/i);
+    assert.doesNotMatch(firstResponse.body.reply, /category/i);
     assert.equal(productLookupCount, 0);
 
     const priceResponse = createResponse();
@@ -83,27 +83,48 @@ test("asks for missing price, then creates the product from the follow-up", asyn
         }
     }, priceResponse);
 
-    assert.equal(priceResponse.body.executed, false);
-    assert.match(priceResponse.body.reply, /category/i);
-    assert.equal(productLookupCount, 0);
-
-    const categoryResponse = createResponse();
-    await chatWithAI({
-        body: {
-            message: "Snacks category",
-            pendingAction: priceResponse.body.pendingAction
-        }
-    }, categoryResponse);
-
-    assert.equal(categoryResponse.statusCode, 200);
-    assert.equal(categoryResponse.body.executed, true);
-    assert.equal(categoryResponse.body.intent, "CREATE_PRODUCT");
+    assert.equal(priceResponse.statusCode, 200);
+    assert.equal(priceResponse.body.executed, true);
+    assert.equal(priceResponse.body.intent, "CREATE_PRODUCT");
     assert.deepEqual(createdProduct, {
         name: "Zoya Mix",
         price: 20,
         stock: 10,
         unit: "packet",
-        category: "Snacks"
+        category: "General"
+    });
+});
+
+test("creates a product from a Hindi-English request without asking for category", async () => {
+    let createdProduct;
+    Product.findOne = async () => null;
+    Product.create = async (data) => {
+        createdProduct = data;
+        return data;
+    };
+    mockAI({
+        intent: "CREATE_PRODUCT",
+        product: "Chips",
+        quantity: 2,
+        unit: "packet",
+        price: 20,
+        category: null,
+        needsClarification: false
+    });
+
+    const response = createResponse();
+    await chatWithAI({
+        body: { message: "please add 2 packet product name (chips) price 20" }
+    }, response);
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body.executed, true);
+    assert.deepEqual(createdProduct, {
+        name: "Chips",
+        price: 20,
+        stock: 2,
+        unit: "packet",
+        category: "General"
     });
 });
 
@@ -183,7 +204,7 @@ test("turns an unknown stock addition into a price clarification and creation", 
     assert.equal(firstResponse.body.executed, false);
     assert.equal(firstResponse.body.intent, "CREATE_PRODUCT");
     assert.match(firstResponse.body.reply, /selling price/i);
-    assert.match(firstResponse.body.reply, /category/i);
+    assert.doesNotMatch(firstResponse.body.reply, /category/i);
     assert.match(firstResponse.body.reply, /10 packet/);
 
     const secondResponse = createResponse();
@@ -223,7 +244,7 @@ test("lists products with category, price, and current stock", async () => {
     const response = createResponse();
     await chatWithAI({
         body: {
-            message: "product list dikhao",
+            message: "mujhe product list dikhao",
             pendingAction: {
                 type: "CREATE_PRODUCT",
                 product: "Milk",

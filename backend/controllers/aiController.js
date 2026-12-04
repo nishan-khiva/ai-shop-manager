@@ -6,7 +6,7 @@ const productUnits = ["piece", "kg", "gram", "litre", "ml", "packet", "box"];
 const isProductListRequest = (message) =>
     /\b(?:products?|items?)\s+(?:list|dikhao|bhejo|show|display)\b/i.test(message) ||
     /\b(?:list|dikhao|bhejo|show|display)\s+(?:all\s+|the\s+|me\s+)?(?:products?|items?)\b/i.test(message) ||
-    /\b(?:product|products|items?)\s+ki\s+list\b/i.test(message);
+    /\b(?:product|products|items?)\s+(?:ki\s+)?list\b/i.test(message);
 
 const isIndependentShopRequest = (message) =>
     isProductListRequest(message) ||
@@ -73,16 +73,8 @@ const productClarification = (pendingProduct) => {
         return `Product ka naam bataiye. Starting stock ${pendingProduct.quantity} ${pendingProduct.unit} rahega.`;
     }
 
-    if (pendingProduct.price == null && !pendingProduct.category) {
-        return `${pendingProduct.product} ka selling price aur category bataiye. Starting stock ${pendingProduct.quantity} ${pendingProduct.unit} rahega.`;
-    }
-
     if (pendingProduct.price == null) {
         return `${pendingProduct.product} ka selling price bataiye. Starting stock ${pendingProduct.quantity} ${pendingProduct.unit} rahega.`;
-    }
-
-    if (!pendingProduct.category) {
-        return `${pendingProduct.product} ki category bataiye. Starting stock ${pendingProduct.quantity} ${pendingProduct.unit} rahega.`;
     }
 };
 
@@ -111,7 +103,7 @@ const completeProductCreation = async (pendingProduct, res) => {
         });
     }
 
-    if (!pendingProduct.product || pendingProduct.price == null || !pendingProduct.category) {
+    if (!pendingProduct.product || pendingProduct.price == null) {
         return res.status(200).json({
             success: true,
             executed: false,
@@ -127,7 +119,7 @@ const completeProductCreation = async (pendingProduct, res) => {
         quantity: pendingProduct.quantity,
         unit: pendingProduct.unit,
         price: pendingProduct.price,
-        category: pendingProduct.category
+        category: pendingProduct.category || "General"
     });
 
     return res.status(200).json({
@@ -253,15 +245,16 @@ ADD_STOCK increases stock for an existing product only.
 CREATE_PRODUCT adds a new catalog item. Extract its product name, price, category, optional starting stock (quantity), and unit.
 Accept any product name the user provides; there is no fixed product list. Preserve the provided name and never
 substitute an example name. Never invent a product name or price. Product name and price are required; ask for either
-if missing. Ask for category if it is missing; do not guess it or infer it from the product name (Milk does not
-automatically mean Dairy). Starting stock defaults to 0 when omitted.
+if missing. Category is optional and defaults to General; only use a category the user explicitly states.
+Starting stock defaults to 0 when omitted.
 Unit must be piece, kg, gram, litre, ml, packet, or box; default to piece if omitted.
 For ADD_STOCK, also extract the unit and any explicitly stated price. If the product is not in the catalog, the system
-will offer to create it with the requested starting stock and ask for missing price and category.
+will offer to create it with the requested starting stock and ask for the missing price.
 LIST_PRODUCTS returns the current product list with name, category, price, and stock. Phrases such as
 'product list dikhao' and 'show me products' mean LIST_PRODUCTS.
 CHECK_STOCK uses product=null for all products, a product name for a specific query, and asks only if ambiguous.
 CHECK_SALES needs no product or quantity. Payment method is cash, upi, card, or other; default to cash.
+Understand Hindi, English, and Hinglish, and reply in the language used by the current message.
 If the current message answers a pending clarification in the recent conversation, use it to complete that action.
 If the assistant said an ADD_STOCK product was not found and asked its price, treat the price reply as CREATE_PRODUCT;
 reuse the exact product name, quantity, and unit from that request.
