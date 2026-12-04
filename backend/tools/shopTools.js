@@ -276,30 +276,144 @@ export const listProducts = async () => {
     };
 };
 
-// 4. CHECK SALES
-export const checkSales = async () => {
-    try {
-        const start = new Date();
-        start.setHours(0, 0, 0, 0);
+export const listCategories = async () => {
+    const categories = await Product.distinct("category", { isActive: true });
+    const categoriesByKey = new Map();
+    categories.forEach((category) => {
+        const name = typeof category === "string" && category.trim()
+            ? category.trim()
+            : "General";
+        const key = name.toLocaleLowerCase();
+        if (!categoriesByKey.has(key)) {
+            categoriesByKey.set(key, name);
+        }
+    });
+    const uniqueCategories = Array.from(categoriesByKey.values())
+        .sort((left, right) => left.localeCompare(right));
 
-        const end = new Date();
-        end.setHours(23, 59, 59, 999);
+    return {
+        success: true,
+        action: "CATEGORIES_LISTED",
+        totalCategories: uniqueCategories.length,
+        categories: uniqueCategories,
+        message: uniqueCategories.length
+            ? `Aapki shop mein ${uniqueCategories.length} categories hain: ${uniqueCategories.join(", ")}.`
+            : "Abhi koi product category nahi hai."
+    };
+};
+
+const startOfDay = (date) => {
+    const start = new Date(date);
+    start.setHours(0, 0, 0, 0);
+    return start;
+};
+
+const endOfDay = (date) => {
+    const end = new Date(date);
+    end.setHours(23, 59, 59, 999);
+    return end;
+};
+
+const parseLocalDate = (value) => {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        return null;
+    }
+
+    const [year, month, day] = value.split("-").map(Number);
+    const date = new Date(year, month - 1, day);
+
+    return date.getFullYear() === year &&
+        date.getMonth() === month - 1 &&
+        date.getDate() === day
+        ? date
+        : null;
+};
+
+export const resolveSalesDateRange = (
+    period = "today",
+    startDate,
+    endDate,
+    now = new Date()
+) => {
+    if (period === "custom") {
+        const start = parseLocalDate(startDate);
+        const end = parseLocalDate(endDate);
+
+        if (!start || !end || start > end) {
+            throw new Error("Invalid date range");
+        }
+
+        return { start: startOfDay(start), end: endOfDay(end) };
+    }
+
+    const end = endOfDay(now);
+    const start = startOfDay(now);
+
+    if (period === "today") {
+        return { start, end };
+    }
+
+    if (period === "week") {
+        start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+    } else if (period === "month") {
+        start.setDate(1);
+    } else if (period === "year") {
+        start.setMonth(0, 1);
+    } else {
+        throw new Error("Invalid sales period");
+    }
+
+    return { start, end };
+};
+
+// 4. CHECK SALES
+export const checkSales = async (
+    productName = null,
+    period = "today",
+    startDate,
+    endDate
+) => {
+    try {
+        const { start, end } = resolveSalesDateRange(period, startDate, endDate);
+        const match = {
+            soldAt: {
+                $gte: start,
+                $lte: end
+            }
+        };
+
+        if (productName) {
+            const escapedName = productName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            match.productName = { $regex: `^${escapedName}$`, $options: "i" };
+        }
 
         const sales = await Sale.aggregate([
-            {
-                $match: {
-                    soldAt: {
-                        $gte: start,
-                        $lte: end
-                    }
-                }
-            },
+            { $match: match },
+            { $sort: { soldAt: -1 } },
             {
                 $group: {
                     _id: null,
                     totalRevenue: { $sum: "$totalAmount" },
                     totalOrders: { $sum: 1 },
-                    totalItems: { $sum: "$quantity" }
+                    totalItems: { $sum: "$quantity" },
+                    sales: {
+                        $push: {
+                            productName: "$productName",
+                            quantity: "$quantity",
+                            unitPrice: "$unitPrice",
+                            totalAmount: "$totalAmount",
+                            paymentMethod: "$paymentMethod",
+                            soldAt: "$soldAt"
+                        }
+                    }
+                }
+            },
+            {
+                $project: {
+                    totalRevenue: 1,
+                    totalOrders: 1,
+                    totalItems: 1,
+                    sales: { $slice: ["$sales", 50] }
                 }
             }
         ]);
@@ -307,14 +421,18 @@ export const checkSales = async () => {
         const result = sales[0] || {
             totalRevenue: 0,
             totalOrders: 0,
-            totalItems: 0
+            totalItems: 0,
+            sales: []
         };
 
         return {
             success: true,
             action: "SALES_CHECKED",
+            period,
+            product: productName,
             ...result,
-            message: `Aaj ki total sale ₹${result.totalRevenue} hai.`
+            truncated: result.totalOrders > result.sales.length,
+            message: `Sales total ₹${result.totalRevenue} hai.`
         };
 
     } catch (error) {

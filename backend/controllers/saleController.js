@@ -2,6 +2,7 @@
 import mongoose from "mongoose";
 import Product from "../models/product.js";
 import Sale from "../models/sale.js";
+import { resolveSalesDateRange } from "../tools/shopTools.js";
 
 // 1. Create Sale
 export const createSale = async (req, res) => {
@@ -114,17 +115,31 @@ export const getAllSales = async (req, res) => {
     try {
         const page = Math.max(1, Number(req.query.page) || 1);
         const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 10));
+        const { startDate, endDate } = req.query;
+        const match = {};
 
         const skip = (page - 1) * limit;
 
+        if (startDate || endDate) {
+            if (!startDate || !endDate) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Both startDate and endDate are required"
+                });
+            }
+
+            const range = resolveSalesDateRange("custom", startDate, endDate);
+            match.soldAt = { $gte: range.start, $lte: range.end };
+        }
+
         const [sales, total] = await Promise.all([
-            Sale.find()
+            Sale.find(match)
                 .populate("product", "name price unit")
                 .sort({ soldAt: -1 })
                 .skip(skip)
                 .limit(limit),
 
-            Sale.countDocuments()
+            Sale.countDocuments(match)
         ]);
 
         return res.status(200).json({
@@ -137,7 +152,7 @@ export const getAllSales = async (req, res) => {
         });
 
     } catch (error) {
-        return res.status(500).json({
+        return res.status(error.message === "Invalid date range" ? 400 : 500).json({
             success: false,
             message: error.message
         });
@@ -312,7 +327,7 @@ export const getSalesReport = async (req, res) => {
             match.soldAt = {};
 
             if (startDate) {
-                const start = new Date(startDate);
+                const start = parseReportDate(startDate);
 
                 if (isNaN(start.getTime())) {
                     return res.status(400).json({
@@ -321,11 +336,12 @@ export const getSalesReport = async (req, res) => {
                     });
                 }
 
+                start.setHours(0, 0, 0, 0);
                 match.soldAt.$gte = start;
             }
 
             if (endDate) {
-                const end = new Date(endDate);
+                const end = parseReportDate(endDate);
 
                 if (isNaN(end.getTime())) {
                     return res.status(400).json({
@@ -342,7 +358,7 @@ export const getSalesReport = async (req, res) => {
         if (
             startDate &&
             endDate &&
-            new Date(startDate) > new Date(endDate)
+            parseReportDate(startDate) > parseReportDate(endDate)
         ) {
             return res.status(400).json({
                 success: false,
@@ -377,4 +393,21 @@ export const getSalesReport = async (req, res) => {
             message: error.message
         });
     }
+};
+
+const parseReportDate = (value) => {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        const [year, month, day] = value.split("-").map(Number);
+        const date = new Date(year, month - 1, day);
+        if (
+            date.getFullYear() !== year ||
+            date.getMonth() !== month - 1 ||
+            date.getDate() !== day
+        ) {
+            return new Date(Number.NaN);
+        }
+        return date;
+    }
+
+    return new Date(value);
 };

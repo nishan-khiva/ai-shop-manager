@@ -11,44 +11,72 @@ import {
   Mic,
   MicOff,
   Package,
-  ShoppingCart,
   TrendingUp,
   Warehouse,
   Loader2,
   AlertCircle,
   MessageSquare,
+  ListFilter,
   Volume2,
   VolumeX,
 } from "lucide-react";
 
 import { sendAIMessage } from "../services/api";
 
-const suggestions = [
-  {
-    icon: Package,
-    title: "Check Stock",
-    message: "Mere shop mein kis product ka stock kam hai?",
-    color: "text-blue-600 bg-blue-50",
-  },
-  {
-    icon: ShoppingCart,
-    title: "Add Sale",
-    message: "Mujhe ek product ki sale karni hai.",
-    color: "text-green-600 bg-green-50",
-  },
-  {
-    icon: TrendingUp,
-    title: "Sales Report",
-    message: "Aaj ki total sales kitni hui hain?",
-    color: "text-purple-600 bg-purple-50",
-  },
-  {
-    icon: Warehouse,
-    title: "Add Stock",
-    message: "Mujhe product ka stock add karna hai.",
-    color: "text-orange-600 bg-orange-50",
-  },
-];
+const questionGroups = {
+  en: [
+    {
+      icon: Package,
+      title: "Products & categories",
+      questions: [
+        "Show my product list",
+        "How many categories do I have?",
+        "Show all product categories",
+      ],
+    },
+    {
+      icon: Warehouse,
+      title: "Stock",
+      questions: ["Show stock for all products"],
+    },
+    {
+      icon: TrendingUp,
+      title: "Sales",
+      questions: [
+        "How much did I sell today?",
+        "Show this week's sales",
+        "Show this month's sales",
+        "Show this year's sales",
+      ],
+    },
+  ],
+  hi: [
+    {
+      icon: Package,
+      title: "Products aur categories",
+      questions: [
+        "Meri product list dikhao",
+        "Mere paas kitni categories hain?",
+        "Saari product categories dikhao",
+      ],
+    },
+    {
+      icon: Warehouse,
+      title: "Stock",
+      questions: ["Saare products ka stock dikhao"],
+    },
+    {
+      icon: TrendingUp,
+      title: "Sales",
+      questions: [
+        "Aaj kitni sale hui?",
+        "Is hafte ki sales dikhao",
+        "Is mahine ki sales dikhao",
+        "Is saal ki sales dikhao",
+      ],
+    },
+  ],
+};
 
 const initialMessage = {
   id: 1,
@@ -71,6 +99,42 @@ const getAIReply = (data) => {
   );
 };
 
+const prepareSpeech = (content) => {
+  const cleaned = content
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/[`*_#>]/g, "")
+    .replace(/₹\s?([\d,]+(?:\.\d+)?)/g, "$1 rupees")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const sentences = cleaned.match(/[^.!?।]+[.!?।]?/g) || [cleaned];
+  const chunks = [];
+  let chunk = "";
+
+  sentences.forEach((sentence) => {
+    const next = `${chunk} ${sentence}`.trim();
+    if (next.length > 220 && chunk) {
+      chunks.push(chunk);
+      chunk = sentence.trim();
+    } else {
+      chunk = next;
+    }
+  });
+
+  if (chunk) chunks.push(chunk);
+  return chunks;
+};
+
+const getSpeechLanguage = (content) => {
+  if (/[\u0900-\u097F]/.test(content)) return "hi-IN";
+  if (/\b(namaste|namaskar|aap|aapka|aapki|hai|hain|mein|mujhe|aaj|ka|ki|ke|kar|karein|karo|bataiye|dikhao|becha|bech|bikri)\b/i.test(content)) {
+    return "hi-IN";
+  }
+  return "en-IN";
+};
+
 const AIChat = () => {
   const [messages, setMessages] = useState([initialMessage]);
   const [input, setInput] = useState("");
@@ -80,7 +144,11 @@ const AIChat = () => {
   const [listening, setListening] = useState(false);
   const [voiceError, setVoiceError] = useState("");
   const [voiceLanguage, setVoiceLanguage] = useState("hi-IN");
+  const [availableVoices, setAvailableVoices] = useState([]);
+  const [selectedVoiceURI, setSelectedVoiceURI] = useState("");
   const [speakReplies, setSpeakReplies] = useState(true);
+  const [speaking, setSpeaking] = useState(false);
+  const [showQuestions, setShowQuestions] = useState(true);
 
   const bottomRef = useRef(null);
   const inputRef = useRef(null);
@@ -98,6 +166,16 @@ const AIChat = () => {
     window.speechSynthesis?.cancel();
   }, []);
 
+  useEffect(() => {
+    if (!("speechSynthesis" in window)) return undefined;
+
+    const updateVoices = () => setAvailableVoices(window.speechSynthesis.getVoices());
+    updateVoices();
+    window.speechSynthesis.addEventListener("voiceschanged", updateVoices);
+
+    return () => window.speechSynthesis.removeEventListener("voiceschanged", updateVoices);
+  }, []);
+
   const speakMessage = (content) => {
     if (!("speechSynthesis" in window)) {
       setVoiceError("Speech playback is not supported in this browser.");
@@ -105,9 +183,46 @@ const AIChat = () => {
     }
 
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(content);
-    utterance.lang = voiceLanguage;
-    window.speechSynthesis.speak(utterance);
+    const speechLanguage = getSpeechLanguage(content);
+    const selectedVoice = availableVoices.find((voice) => voice.voiceURI === selectedVoiceURI);
+    const matchingVoices = availableVoices.filter((voice) =>
+      voice.lang.toLowerCase().startsWith(speechLanguage.slice(0, 2).toLowerCase()),
+    );
+    const voice = selectedVoice || matchingVoices.find((candidate) =>
+      /natural|neural|google|microsoft|online/i.test(candidate.name),
+    ) || matchingVoices[0];
+    const chunks = prepareSpeech(content);
+
+    if (!chunks.length) return;
+
+    chunks.forEach((chunk, index) => {
+      const utterance = new SpeechSynthesisUtterance(chunk);
+      utterance.lang = voice?.lang || speechLanguage;
+      if (voice) utterance.voice = voice;
+      utterance.rate = 1;
+      utterance.pitch = 1;
+      utterance.onstart = () => setSpeaking(true);
+      utterance.onend = () => {
+        if (index === chunks.length - 1) setSpeaking(false);
+      };
+      utterance.onerror = () => setSpeaking(false);
+      window.speechSynthesis.speak(utterance);
+    });
+  };
+
+  const handleSpeechToggle = () => {
+    if (!("speechSynthesis" in window)) {
+      setVoiceError("Speech playback is not supported in this browser.");
+      return;
+    }
+
+    if (speaking || window.speechSynthesis.speaking) {
+      window.speechSynthesis.cancel();
+      setSpeaking(false);
+      return;
+    }
+
+    setSpeakReplies((enabled) => !enabled);
   };
 
   const handleVoiceInput = () => {
@@ -166,6 +281,7 @@ const AIChat = () => {
 
     if (!message || loading) return;
 
+    setShowQuestions(false);
     const userMessage = {
       id: Date.now(),
       role: "user",
@@ -189,21 +305,72 @@ const AIChat = () => {
 
       setPendingAction(data?.pendingAction || null);
 
+      const intent =
+        data?.intent ||
+        data?.data?.intent ||
+        data?.result?.intent ||
+        null;
+      const result = data?.result || data?.data?.result || null;
+      const reply = getAIReply(data);
+      const products =
+        intent === "LIST_PRODUCTS" && Array.isArray(result?.products)
+          ? result.products
+          : null;
+      const categories =
+        intent === "LIST_CATEGORIES" && Array.isArray(result?.categories)
+          ? result.categories
+          : null;
+      const sales =
+        intent === "CHECK_SALES" && Array.isArray(result?.sales)
+          ? result.sales
+          : null;
+      const stockItems =
+        intent === "CHECK_STOCK" &&
+        result?.action === "STOCK_LISTED" &&
+        Array.isArray(result?.products)
+          ? result.products
+          : null;
+      const language =
+        data?.language ||
+        (/\b(?:mujhe|aaj|hai|hain|dikhao|batao|mere|mera|meri)\b/i.test(message)
+          ? "hi"
+          : "en");
+      const speechContent = products?.length
+        ? `${reply} ${products
+            .map((product) =>
+              `${product.name}, ${language === "en" ? "price" : "daam"} ₹${product.price}, stock ${product.stock} ${product.unit}`,
+            )
+            .join(". ")}`
+        : sales?.length
+          ? `${reply} ${sales
+              .map((sale) =>
+                `${sale.productName}, ${sale.quantity} items, total ₹${sale.totalAmount}`,
+              )
+              .join(". ")}`
+        : stockItems?.length
+          ? `${reply} ${stockItems
+              .map((product) => `${product.name}, stock ${product.stock} ${product.unit}`)
+              .join(". ")}`
+        : reply;
+
       const aiMessage = {
         id: Date.now() + 1,
         role: "assistant",
-        content: getAIReply(data),
-        intent:
-          data?.intent ||
-          data?.data?.intent ||
-          data?.result?.intent ||
-          null,
+        content: reply,
+        speechContent,
+        products,
+        categories,
+        sales,
+        stockItems,
+        salesTruncated: result?.truncated || false,
+        language,
+        intent,
         time: new Date(),
       };
 
       setMessages((prev) => [...prev, aiMessage]);
       if (speakReplies) {
-        speakMessage(aiMessage.content);
+        speakMessage(aiMessage.speechContent);
       }
     } catch (error) {
       console.error("AI Chat Error:", error);
@@ -265,6 +432,14 @@ const AIChat = () => {
     }
   };
 
+  const handleQuestionSelect = (question) => {
+    setShowQuestions(false);
+    handleSend(question);
+  };
+
+  const selectedQuestionGroups =
+    questionGroups[voiceLanguage === "en-IN" ? "en" : "hi"];
+
   return (
     <div className="flex h-[calc(100vh-9rem)] min-h-[550px] flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
 
@@ -272,10 +447,10 @@ const AIChat = () => {
       <div className="flex items-center justify-between border-b border-gray-100 px-4 py-4 sm:px-6">
 
         <div className="flex items-center gap-3">
-          <div className="relative rounded-xl bg-gradient-to-br from-blue-600 to-purple-600 p-3 text-white shadow-md">
+          {/* <div className="relative rounded-xl bg-gradient-to-br from-blue-600 to-purple-600 p-3 text-white shadow-md">
             <Bot size={25} />
             <span className="absolute -right-1 -top-1 h-3 w-3 rounded-full border-2 border-white bg-green-500" />
-          </div>
+          </div> */}
 
           <div>
             <h1 className="flex items-center gap-2 text-base font-bold text-gray-800 sm:text-lg">
@@ -313,38 +488,8 @@ const AIChat = () => {
             </h2>
 
             <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-gray-500">
-              Manage your shop using natural language.
-              Ask questions, check inventory and manage sales.
+              Choose a ready-made shop question below, or type your own in Hindi or English.
             </p>
-
-            {/* Suggestions */}
-            <div className="mt-7 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {suggestions.map((item) => {
-                const Icon = item.icon;
-
-                return (
-                  <button
-                    key={item.title}
-                    onClick={() => handleSend(item.message)}
-                    disabled={loading}
-                    className="flex items-center gap-3 rounded-xl border border-gray-200 bg-white p-4 text-left transition hover:border-blue-300 hover:shadow-md disabled:opacity-50"
-                  >
-                    <div className={`rounded-xl p-2.5 ${item.color}`}>
-                      <Icon size={20} />
-                    </div>
-
-                    <div>
-                      <p className="text-sm font-semibold text-gray-800">
-                        {item.title}
-                      </p>
-                      <p className="mt-1 text-xs text-gray-500">
-                        Ask AI Assistant
-                      </p>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
           </div>
         )}
 
@@ -359,7 +504,7 @@ const AIChat = () => {
             }`}
           >
             {/* Avatar */}
-            <div
+            {/* <div
               className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
                 message.role === "user"
                   ? "bg-blue-600 text-white"
@@ -373,9 +518,10 @@ const AIChat = () => {
               ) : message.role === "error" ? (
                 <AlertCircle size={19} />
               ) : (
-                <Bot size={20} />
+                // <Bot size={20} /> 
+                <></>
               )}
-            </div>
+            </div> */}
 
             {/* Message Content */}
             <div
@@ -395,6 +541,102 @@ const AIChat = () => {
                 <p className="whitespace-pre-wrap text-sm leading-7">
                   {message.content}
                 </p>
+                {message.products?.length > 0 && (
+                  <ol className="mt-3 space-y-2">
+                    {message.products.map((product, index) => (
+                      <li
+                        key={`${product.name}-${index}`}
+                        className="rounded-xl border border-gray-100 bg-gray-50 px-3 py-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-4">
+                          <span className="font-semibold text-gray-800">
+                            {index + 1}. {product.name}
+                          </span>
+                          <span className="shrink-0 font-semibold text-blue-700">
+                            ₹{product.price}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500">
+                          <span>
+                            {message.language === "en" ? "Category" : "श्रेणी"}: {product.category || "General"}
+                          </span>
+                          <span>
+                            {message.language === "en" ? "In stock" : "मौजूदा स्टॉक"}: {product.stock} {product.unit}
+                          </span>
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                {message.categories?.length > 0 && (
+                  <ul className="mt-3 flex flex-wrap gap-2">
+                    {message.categories.map((category) => (
+                      <li
+                        key={category}
+                        className="rounded-full border border-blue-100 bg-blue-50 px-3 py-1.5 text-sm font-medium text-blue-800"
+                      >
+                        {category}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {message.stockItems?.length > 0 && (
+                  <ul className="mt-3 space-y-2">
+                    {message.stockItems.map((product) => (
+                      <li
+                        key={product.name}
+                        className="flex items-center justify-between gap-4 rounded-xl border border-gray-100 bg-gray-50 px-3 py-2.5"
+                      >
+                        <span className="font-medium text-gray-800">{product.name}</span>
+                        <span className="shrink-0 text-sm font-semibold text-blue-700">
+                          {message.language === "en" ? "Stock" : "Maujooda stock"}: {product.stock} {product.unit}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {message.sales?.length > 0 && (
+                  <ol className="mt-3 space-y-2">
+                    {message.sales.map((sale, index) => (
+                      <li
+                        key={`${sale.soldAt}-${index}`}
+                        className="rounded-xl border border-gray-100 bg-gray-50 px-3 py-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-4">
+                          <span className="font-semibold text-gray-800">
+                            {sale.productName}
+                          </span>
+                          <span className="shrink-0 font-semibold text-blue-700">
+                            ₹{sale.totalAmount}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500">
+                          <span>
+                            {message.language === "en" ? "Quantity" : "मात्रा"}: {sale.quantity}
+                          </span>
+                          <span>
+                            {message.language === "en" ? "Payment" : "भुगतान"}: {sale.paymentMethod}
+                          </span>
+                          <span>
+                            {sale.soldAt
+                              ? new Date(sale.soldAt).toLocaleString(
+                                  message.language === "en" ? "en-IN" : "hi-IN",
+                                  { dateStyle: "medium", timeStyle: "short" },
+                                )
+                              : ""}
+                          </span>
+                        </div>
+                      </li>
+                    ))}
+                    {message.salesTruncated && (
+                      <li className="text-xs text-gray-500">
+                        {message.language === "en"
+                          ? "Showing the latest 50 sales."
+                          : "Nayi 50 sales dikhayi ja rahi hain."}
+                      </li>
+                    )}
+                  </ol>
+                )}
               </div>
 
               {/* Intent Label */}
@@ -413,7 +655,7 @@ const AIChat = () => {
                 {message.role === "assistant" && (
                     <>
                       <button
-                        onClick={() => speakMessage(message.content)}
+                        onClick={() => speakMessage(message.speechContent || message.content)}
                         className="text-gray-400 transition hover:text-blue-600"
                         title="Speak response"
                         aria-label="Speak response"
@@ -442,9 +684,9 @@ const AIChat = () => {
         {/* Typing Indicator */}
         {loading && (
           <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-purple-600 text-white">
+            {/* <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-purple-600 text-white">
               <Bot size={20} />
-            </div>
+            </div> */}
 
             <div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-gray-100 bg-white px-5 py-4 shadow-sm">
               <span className="h-2 w-2 animate-bounce rounded-full bg-blue-500" />
@@ -462,6 +704,48 @@ const AIChat = () => {
 
       {/* Input Area */}
       <div className="border-t border-gray-100 bg-white p-4 sm:p-5">
+        {(showQuestions || messages.length === 1) && (
+          <section className="mb-3 rounded-xl border border-blue-100 bg-blue-50/60 p-3 sm:p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-gray-800">
+                  {voiceLanguage === "en-IN" ? "Choose a shop question" : "Shop se juda sawal chunein"}
+                </h2>
+                <p className="text-xs text-gray-500">
+                  {voiceLanguage === "en-IN"
+                    ? "Select a question to ask the assistant."
+                    : "Assistant se poochne ke liye sawal select karein."}
+                </p>
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {selectedQuestionGroups.map((group) => {
+                const Icon = group.icon;
+                return (
+                  <div key={group.title} className="min-w-0">
+                    <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-gray-600">
+                      <Icon size={14} />
+                      {group.title}
+                    </h3>
+                    <div className="flex flex-col gap-1.5">
+                      {group.questions.map((question) => (
+                        <button
+                          key={question}
+                          type="button"
+                          onClick={() => handleQuestionSelect(question)}
+                          disabled={loading}
+                          className="rounded-lg border border-white bg-white px-2.5 py-2 text-left text-xs text-gray-700 shadow-sm transition hover:border-blue-300 hover:text-blue-700 disabled:opacity-50"
+                        >
+                          {question}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         <form
           onSubmit={(e) => {
@@ -520,32 +804,75 @@ const AIChat = () => {
         </form>
 
         <div className="mt-3 flex items-center justify-between gap-2">
-          <p className="text-[11px] text-gray-400">
-            <MessageSquare size={12} className="mr-1 inline" />
-            {listening ? "Listening... Speak your shop request" : "Type or tap the mic to speak"}
-          </p>
+          <div className="flex items-center gap-2">
+            {messages.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setShowQuestions((shown) => !shown)}
+                aria-expanded={showQuestions}
+                className="flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-medium text-blue-600 transition hover:bg-blue-50"
+              >
+                <ListFilter size={13} />
+                {showQuestions ? "Hide questions" : "Shop questions"}
+              </button>
+            )}
+            <p className="text-[11px] text-gray-400">
+              <MessageSquare size={12} className="mr-1 inline" />
+              {listening ? "Listening... Speak your shop request" : "Type or tap the mic to speak"}
+            </p>
+          </div>
 
           <div className="flex items-center gap-2">
-            <select
-              value={voiceLanguage}
-              onChange={(event) => setVoiceLanguage(event.target.value)}
-              aria-label="Voice language"
-              className="rounded-lg border border-gray-200 bg-white px-2 py-1 text-[11px] text-gray-500"
+            <div
+              role="group"
+              aria-label="Question and voice language"
+              className="flex rounded-lg border border-gray-200 bg-white p-0.5"
             >
-              <option value="hi-IN">हिन्दी / Hinglish</option>
-              <option value="en-IN">English</option>
-            </select>
+              <button
+                type="button"
+                onClick={() => setVoiceLanguage("en-IN")}
+                aria-pressed={voiceLanguage === "en-IN"}
+                className={`rounded-md px-2 py-1 text-[11px] transition ${
+                  voiceLanguage === "en-IN" ? "bg-blue-50 font-semibold text-blue-700" : "text-gray-500"
+                }`}
+              >
+                English
+              </button>
+              <button
+                type="button"
+                onClick={() => setVoiceLanguage("hi-IN")}
+                aria-pressed={voiceLanguage === "hi-IN"}
+                className={`rounded-md px-2 py-1 text-[11px] transition ${
+                  voiceLanguage === "hi-IN" ? "bg-blue-50 font-semibold text-blue-700" : "text-gray-500"
+                }`}
+              >
+                हिन्दी
+              </button>
+            </div>
             <button
               type="button"
-              onClick={() => setSpeakReplies((enabled) => !enabled)}
-              aria-label={speakReplies ? "Turn off spoken replies" : "Turn on spoken replies"}
-              title={speakReplies ? "Spoken replies on" : "Spoken replies off"}
+              onClick={handleSpeechToggle}
+              aria-label={speaking ? "Stop speaking" : speakReplies ? "Turn off spoken replies" : "Turn on spoken replies"}
+              title={speaking ? "Stop speaking" : speakReplies ? "Spoken replies on" : "Spoken replies off"}
               className={`rounded-lg p-1 transition ${
-                speakReplies ? "text-blue-600" : "text-gray-400"
+                speaking ? "text-red-600" : speakReplies ? "text-blue-600" : "text-gray-400"
               }`}
             >
-              {speakReplies ? <Volume2 size={16} /> : <VolumeX size={16} />}
+              {speaking ? <VolumeX size={16} /> : speakReplies ? <Volume2 size={16} /> : <VolumeX size={16} />}
             </button>
+            <select
+              value={selectedVoiceURI}
+              onChange={(event) => setSelectedVoiceURI(event.target.value)}
+              aria-label="Reply voice"
+              className="max-w-32 rounded-lg border border-gray-200 bg-white px-2 py-1 text-[11px] text-gray-500"
+            >
+              <option value="">Auto voice</option>
+              {availableVoices.map((voice) => (
+                <option key={voice.voiceURI} value={voice.voiceURI}>
+                  {voice.name} ({voice.lang})
+                </option>
+              ))}
+            </select>
           </div>
         </div>
         {voiceError && (

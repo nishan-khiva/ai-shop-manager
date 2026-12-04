@@ -6,7 +6,8 @@ import {
     checkStock,
     checkAllStock,
     listProducts,
-    checkSales
+    checkSales,
+    listCategories
 } from "../tools/shopTools.js";
 
 export const executeIntent = async (data) => {
@@ -47,7 +48,15 @@ export const executeIntent = async (data) => {
         }
 
         case "CHECK_SALES":
-            return await checkSales();
+            return await checkSales(
+                product,
+                data.period || "today",
+                data.startDate,
+                data.endDate
+            );
+
+        case "LIST_CATEGORIES":
+            return await listCategories();
 
         case "GENERAL":
             return {
